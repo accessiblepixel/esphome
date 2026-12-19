@@ -94,6 +94,12 @@ class SpeakerMediaPlayer final : public Component,
   Trigger<> *get_unmute_trigger() { return &this->unmute_trigger_; }
   Trigger<float> *get_volume_trigger() { return &this->volume_trigger_; }
 
+#ifdef USE_SPEAKER_MEDIA_PLAYER_CA_CERTIFICATE
+  /// @brief Sets the PEM-encoded CA certificate used as the sole trust anchor for HTTPS playback URLs,
+  /// replacing the built-in certificate bundle.
+  void set_ca_certificate(const char *ca_certificate) { this->ca_certificate_ = ca_certificate; }
+#endif
+
   void play_file(const audio::AudioFile *media_file, bool announcement, bool enqueue);
 
   void set_playlist_delay_ms(AudioPipelineType pipeline_type, uint32_t delay_ms);
@@ -159,6 +165,11 @@ class SpeakerMediaPlayer final : public Component,
   size_t buffer_size_;
 
   bool task_stack_in_psram_;
+
+#ifdef USE_SPEAKER_MEDIA_PLAYER_CA_CERTIFICATE
+  // PEM-encoded CA certificate(s) for HTTPS playback, or nullptr for the built-in bundle
+  const char *ca_certificate_{nullptr};
+#endif
 
   bool is_paused_{false};
   bool is_muted_{false};

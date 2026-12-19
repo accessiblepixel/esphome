@@ -1,5 +1,8 @@
 """Speaker Media Player Setup."""
 
+import logging
+from pathlib import Path
+
 from esphome import automation
 import esphome.codegen as cg
 from esphome.components import (
@@ -16,6 +19,7 @@ from esphome.components import (
 from esphome.components.const import (
     CONF_ANNOUNCEMENT_VOLUME,
     CONF_BITRATE,
+    CONF_VERIFY_SSL,
     CONF_VOLUME_INCREMENT,
     CONF_VOLUME_INITIAL,
     CONF_VOLUME_MAX,
@@ -26,6 +30,7 @@ from esphome.const import (
     CONF_BUFFER_SIZE,
     CONF_FILES,
     CONF_FORMAT,
+    CONF_ID,
     CONF_NUM_CHANNELS,
     CONF_ON_TURN_OFF,
     CONF_ON_TURN_ON,
@@ -34,7 +39,10 @@ from esphome.const import (
     CONF_TASK_STACK_IN_PSRAM,
     CONF_VOLUME,
 )
+import esphome.final_validate as fv
 from esphome.types import ConfigType
+
+_LOGGER = logging.getLogger(__name__)
 
 AUTO_LOAD = ["audio"]
 DEPENDENCIES = ["network"]
@@ -44,8 +52,10 @@ DOMAIN = "media_player"
 
 CONF_ANNOUNCEMENT = "announcement"
 CONF_ANNOUNCEMENT_PIPELINE = "announcement_pipeline"
+CONF_CA_CERTIFICATE_PATH = "ca_certificate_path"
 CONF_CODEC_SUPPORT_ENABLED = "codec_support_enabled"  # Remove before 2027.4.0
 CONF_ENQUEUE = "enqueue"
+CONF_HTTP_REQUEST = "http_request"
 CONF_MEDIA_FILE = "media_file"
 CONF_MEDIA_PIPELINE = "media_pipeline"
 CONF_ON_MUTE = "on_mute"
@@ -110,6 +120,34 @@ def _final_validate(config):
     return config
 
 
+def _inherit_ca_certificate_path(config: ConfigType) -> ConfigType:
+    # Default to the CA certificate configured on the http_request component so
+    # HTTPS playback verifies against the same trust anchor without repeating
+    # the option. Needed because the speaker media player is often declared by
+    # device packages and cannot be extended from the device config.
+    # The PEM replaces the built-in certificate bundle as the sole trust anchor,
+    # so make the inheritance visible in the log.
+    if CONF_CA_CERTIFICATE_PATH not in config:
+        fconf = fv.full_config.get()
+        if CONF_HTTP_REQUEST in fconf:
+            http_request_config = fconf[CONF_HTTP_REQUEST]
+            # Mirror http_request's own semantics: it only applies its CA when SSL
+            # verification is enabled, so neither does the inheritance.
+            if http_request_config.get(CONF_VERIFY_SSL, True) and (
+                ca_cert_path := http_request_config.get(CONF_CA_CERTIFICATE_PATH)
+            ):
+                _LOGGER.info(
+                    "speaker media player '%s' is inheriting ca_certificate_path "
+                    "from the http_request component; HTTPS playback will verify "
+                    "against that PEM instead of the built-in certificate bundle",
+                    config[CONF_ID].id,
+                )
+                # Already validated by http_request's schema; the value is a
+                # resolved Path.
+                config[CONF_CA_CERTIFICATE_PATH] = ca_cert_path
+    return config
+
+
 PIPELINE_SCHEMA = cv.Schema(
     {
         cv.GenerateID(): cv.declare_id(AudioPipeline),
@@ -157,6 +195,7 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_ON_MUTE): automation.validate_automation(single=True),
             cv.Optional(CONF_ON_UNMUTE): automation.validate_automation(single=True),
             cv.Optional(CONF_ON_VOLUME): automation.validate_automation(single=True),
+            cv.Optional(CONF_CA_CERTIFICATE_PATH): cv.file_,
         }
     ),
     cv.only_on_esp32,
@@ -174,6 +213,7 @@ FINAL_VALIDATE_SCHEMA = cv.All(
         },
         extra=cv.ALLOW_EXTRA,
     ),
+    _inherit_ca_certificate_path,
     _final_validate,
 )
 
@@ -245,6 +285,15 @@ async def to_code(config):
             [(cg.float_, "x")],
             on_volume,
         )
+
+    # Embed the certificate content, like http_request does. Passed to
+    # AudioReader's esp_http_client_config_t cert_pem, which then verifies HTTPS
+    # against this PEM only instead of the built-in certificate bundle.
+    if ca_cert_path := config.get(CONF_CA_CERTIFICATE_PATH):
+        cg.add_define("USE_SPEAKER_MEDIA_PLAYER_CA_CERTIFICATE")
+        with Path(ca_cert_path).open(encoding="utf-8") as f:
+            ca_cert_content = f.read()
+        cg.add(var.set_ca_certificate(ca_cert_content))
 
     for file_config in config.get(CONF_FILES, []):
         audio_file.generate_audio_file_code(file_config)
